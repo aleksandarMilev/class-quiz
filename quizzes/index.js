@@ -1,7 +1,7 @@
 export default [
   {
-    id: "finite-automata",
-    title: "Finite Automata",
-    load: () => import("./finite-automata.js"),
+    id: "grammars",
+    title: "Grammars",
+    load: () => import("./grammars.js"),
   },
 ];
