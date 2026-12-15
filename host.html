@@ -41,6 +41,15 @@
           <input type="checkbox" id="timer-toggle" checked>
           <span id="timer-label">Таймер вкл.</span>
         </label>
+        <fieldset class="time-scale" id="time-scale">
+          <legend>Темпо (време за въпрос)</legend>
+          <div class="segmented">
+            <label><input type="radio" name="time-scale" value="0.5"><span>×0.5</span></label>
+            <label><input type="radio" name="time-scale" value="1" checked><span>×1</span></label>
+            <label><input type="radio" name="time-scale" value="1.5"><span>×1.5</span></label>
+            <label><input type="radio" name="time-scale" value="2"><span>×2</span></label>
+          </div>
+        </fieldset>
         <p class="form-error" id="setup-error" role="alert"></p>
         <button class="btn btn-primary" type="submit" id="create-btn" data-primary>Създай игра</button>
       </form>
@@ -85,6 +94,7 @@
       </div>
       <div class="tiles" id="q-tiles"></div>
       <div class="q-actions">
+        <button class="btn btn-ghost" id="extend-btn" type="button" title="Добави 15 секунди (+)" hidden>+15 с</button>
         <button class="btn" id="reveal-btn" type="button" data-primary>Покажи отговора</button>
       </div>
     </section>

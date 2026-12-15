@@ -17,6 +17,9 @@
         "createdAt": {
           ".validate": "newData.isNumber() && newData.val() <= now + 60000 && (!data.exists() || newData.val() === data.val())"
         },
+        "timeScale": {
+          ".validate": "(newData.val() === 0.5 || newData.val() === 1 || newData.val() === 1.5 || newData.val() === 2) && (!data.exists() || newData.val() === data.val())"
+        },
 
         "state": {
           ".read": "auth != null",
@@ -32,7 +35,10 @@
             ".validate": "newData.isNumber() && newData.val() <= now"
           },
           "duration": {
-            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 600000"
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 600000 && (!newData.parent().child('baseDuration').exists() || newData.val() >= newData.parent().child('baseDuration').val())"
+          },
+          "baseDuration": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 600000 && newData.val() <= newData.parent().child('duration').val()"
           },
           "answerCount": {
             ".validate": "newData.isNumber() && newData.val() >= 2 && newData.val() <= 4 && newData.val() % 1 === 0"

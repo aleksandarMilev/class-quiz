@@ -107,6 +107,7 @@ Removing a quiz = delete its file and its line in `quizzes/index.js`. Nothing el
 - [ ] Join with **your own phone** (scan the QR code) to check that everything works, then remove yourself (click your name → **Премахни**).
 - [ ] Students' phones must be online: school Wi-Fi or mobile data.
 - [ ] Press **F** for fullscreen. **Space/Enter** moves to the next step.
+- [ ] Slower group? Pick **Темпо ×1.5 / ×2** on the setup screen (it multiplies every question's time; remembered for next time). Hard question? Click **+15 с** or press **+** during the question (as often as needed, up to 10 minutes per question).
 - [ ] Don't close the host tab mid-game. If it reloads by accident, it resumes where it left off.
 
 ## 6. Troubleshooting
@@ -125,9 +126,9 @@ Removing a quiz = delete its file and its line in `quizzes/index.js`. Nothing el
 
 ## How it works (short)
 
-- **Data** (`games/{pin}`): `state` (phase, question index, server start time, duration, number of buttons), `players/{uid}` (name, score, streak, last gain, online) and `answers/{qIndex}/{uid}`. PINs are reserved with a transaction, so an existing game is never overwritten.
+- **Data** (`games/{pin}`): `timeScale` (the game's time multiplier, fixed at creation, used again when the host tab resumes), `state` (phase, question index, server start time, `duration` = current total incl. „+15 с“, `baseDuration` = original duration, number of buttons), `players/{uid}` (name, score, streak, last gain, online) and `answers/{qIndex}/{uid}`. PINs are reserved with a transaction, so an existing game is never overwritten.
 - **Phones never get question text or the correct answer before the reveal.** They only know how many buttons to show. The correct index is written at reveal time.
-- **Timing** uses server timestamps and `.info/serverTimeOffset`; phone clocks are never trusted. Answers arriving more than 0.5 s after the deadline score 0.
-- **Scoring** (`js/scoring.js`): correct = 500–1000 points depending on speed (1000 when the timer is off), plus a streak bonus of +100 per consecutive correct answer after the first (max +500). The host computes scores and writes them together with the reveal in one atomic multi-path update.
+- **Timing** uses server timestamps and `.info/serverTimeOffset`; phone clocks are never trusted. Answers arriving more than 0.5 s after the deadline score 0. „+15 с“ moves the deadline; speed points are still measured against the original duration, so added time never lowers a score and an answer in the extra time gets the minimum 500 (+ streak).
+- **Scoring** (`js/scoring.js`): correct = 500–1000 points depending on speed against the original duration (1000 when the timer is off), plus a streak bonus of +100 per consecutive correct answer after the first (max +500). The host computes scores and writes them together with the reveal in one atomic multi-path update.
 - **Security rules** enforce: signed-in users only; only the host writes the game state and scores; players create only their own entry and may only change `name`/`online`; each player answers each question once, only while it's open, only with a valid button number and the server's timestamp; anything not listed is rejected.
 - **Cleanup:** the game is deleted when the host leaves the end screen or clicks **Нова игра**.

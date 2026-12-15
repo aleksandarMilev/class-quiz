@@ -129,6 +129,58 @@ test('state values are validated', async () => {
   await assertFails(as(HOST).ref(`${G}/state/secret`).set('x'));
 });
 
+test('state.baseDuration: host can write it with duration and extend duration alone', async () => {
+  await seed('lobby');
+  // openQuestion: duration and baseDuration together (×1.5 of 20 s).
+  await assertSucceeds(as(HOST).ref(`${G}/state`).update({ phase: 'question', qIndex: 0, startedAt: TS, answerCount: 4, duration: 30000, baseDuration: 30000, correct: null }));
+  // "+15 с": only duration changes.
+  await assertSucceeds(as(HOST).ref(`${G}/state/duration`).set(45000));
+  await assertSucceeds(as(HOST).ref(`${G}/state`).update({ duration: 60000 }));
+  // Next question opens with a smaller base again (both in one update).
+  await assertSucceeds(as(HOST).ref(`${G}/state`).update({ qIndex: 1, startedAt: TS, duration: 5000, baseDuration: 5000 }));
+  // Timer off.
+  await assertSucceeds(as(HOST).ref(`${G}/state`).update({ duration: 0, baseDuration: 0 }));
+});
+
+test('state.baseDuration / duration: players cannot write them', async () => {
+  await seed('question', { duration: 20000, baseDuration: 20000 });
+  await assertFails(as(ALICE).ref(`${G}/state/duration`).set(35000));
+  await assertFails(as(ALICE).ref(`${G}/state/baseDuration`).set(1000));
+  await assertFails(as(ALICE).ref(`${G}/state`).update({ duration: 600000 }));
+});
+
+test('state.baseDuration / duration: invalid values are rejected', async () => {
+  await seed('question', { duration: 20000, baseDuration: 20000 });
+  const s = as(HOST).ref(`${G}/state`);
+  await assertFails(s.child('baseDuration').set(-1));
+  await assertFails(s.child('baseDuration').set('20000'));
+  await assertFails(s.child('baseDuration').set(true));
+  await assertFails(s.child('baseDuration').set(25000), 'base cannot exceed duration');
+  await assertFails(s.update({ duration: 600001, baseDuration: 600001 }));
+  await assertFails(s.child('duration').set(600001), '"+15 с" never goes above 600 s');
+  await assertFails(s.child('duration').set(15000), 'duration cannot shrink below the original');
+  await assertFails(s.child('duration').set(-1));
+  await assertSucceeds(s.child('duration').set(600000));
+});
+
+test('timeScale: set once at game creation, valid values only, immutable', async () => {
+  for (const timeScale of [0.5, 1, 1.5, 2]) {
+    await env.clearDatabase();
+    await assertSucceeds(as(HOST).ref(G).set({ ...gameData(), createdAt: TS, timeScale }), String(timeScale));
+  }
+  for (const timeScale of [0, 3, 0.75, -1, '2', true]) {
+    await env.clearDatabase();
+    await assertFails(as(HOST).ref(G).set({ ...gameData(), createdAt: TS, timeScale }), String(timeScale));
+  }
+  await env.clearDatabase();
+  await assertSucceeds(as(HOST).ref(G).transaction((cur) => (cur === null ? { ...gameData(), createdAt: TS, timeScale: 2 } : undefined)));
+  await assertFails(as(HOST).ref(`${G}/timeScale`).set(1));
+  await assertFails(as(HOST).ref(`${G}/timeScale`).remove());
+  await assertFails(as(ALICE).ref(`${G}/timeScale`).set(1));
+  await assertFails(as(ALICE).ref(`${G}/timeScale`).once('value'), 'game root fields are host-only');
+  await assertSucceeds(as(HOST).ref(`${G}/timeScale`).once('value'));
+});
+
 // --- players ---
 
 test('player can join in the lobby and mid-game', async () => {
@@ -230,6 +282,12 @@ test('answer time must be the server timestamp', async () => {
   await seed('question');
   await assertFails(as(ALICE).ref(`${G}/answers/0/${ALICE}`).set({ choice: 1, at: Date.now() - 5000 }));
   await assertFails(as(ALICE).ref(`${G}/answers/0/${ALICE}`).set({ choice: 1 }));
+});
+
+test('answers in the extra time ("+15 с") are accepted: rules check the phase, not the deadline', async () => {
+  // Original 20 s deadline passed 10 s ago; the host extended to 45 s.
+  await seed('question', { startedAt: Date.now() - 30000, duration: 45000, baseDuration: 20000 });
+  await assertSucceeds(answer(ALICE));
 });
 
 test('cannot answer for someone else or without joining', async () => {

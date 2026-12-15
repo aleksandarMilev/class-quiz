@@ -296,6 +296,7 @@ test('timer off: no countdown, correct answer scores 1000', async ({ browser }) 
 
   await expect(host.locator('[data-screen="question"]')).toBeVisible();
   await expect(host.locator('#ring')).toBeHidden();
+  await expect(host.locator('#extend-btn')).toBeHidden();
   await expect(phone.locator('#timebar')).toBeHidden();
   await phone.waitForTimeout(1500);
   await phone.locator(`.answer-btn[data-choice="${quiz.questions[0].correct}"]`).click();
@@ -307,6 +308,164 @@ test('timer off: no countdown, correct answer scores 1000', async ({ browser }) 
   await fetch(`${DB}/games/${pin}.json?ns=${NS}`, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
   await hostCtx.close();
   await ctx.close();
+});
+
+test('timer control: ×2 multiplier, „+15 с“, extra-time answers score, resume keeps the multiplier', async ({ browser }) => {
+  test.setTimeout(240_000);
+  const errors = [];
+  const fmt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  /** Waits (wall clock = emulator server clock, same machine) until `t` ms since epoch has passed. */
+  const waitUntil = async (page, t) => {
+    const ms = t - Date.now();
+    if (ms > 0) await page.waitForTimeout(ms);
+  };
+  const scaleX = (page) =>
+    page.locator('#timebar-fill').evaluate((el) => Number(/scaleX\(([^)]+)\)/.exec(el.style.transform)?.[1] ?? NaN));
+  const ringSeconds = (host) => host.locator('#ring-text').textContent().then(Number);
+
+  // ---- Setup: multiplier control follows the timer toggle and is remembered ----
+  const hostCtx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+  let host = await hostCtx.newPage();
+  host.on('pageerror', (e) => errors.push(`host: ${e.message}`));
+  await host.goto(`${BASE}/host.html?testQuiz=1`);
+  await host.selectOption('#quiz-select', 'test-quiz');
+  await expect(host.locator('#time-scale')).toBeVisible();
+  await expect(host.locator('input[name="time-scale"][value="1"]')).toBeChecked(); // default ×1
+  await host.locator('#timer-toggle').uncheck();
+  await expect(host.locator('#time-scale')).toBeHidden();
+  await host.locator('#timer-toggle').check();
+  await expect(host.locator('#time-scale')).toBeVisible();
+  await host.locator('.segmented label', { hasText: '×2' }).click();
+  await expect(host.locator('input[name="time-scale"][value="2"]')).toBeChecked();
+  await host.reload();
+  await expect(host.locator('input[name="time-scale"][value="2"]')).toBeChecked(); // localStorage
+  await host.selectOption('#quiz-select', 'test-quiz');
+  await host.click('#create-btn');
+  await expect(host.locator('#pin')).toHaveText(/^\d{6}$/);
+  const pin = (await host.locator('#pin').textContent()).trim();
+  expect((await dbGet(`games/${pin}/timeScale`)).body).toBe(2);
+
+  // ---- Two phones: A answers, B never answers in Q2 ----
+  const phones = [];
+  for (const name of ['Ани', 'Боби']) {
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+    await page.goto(`${BASE}/play.html?pin=${pin}`);
+    await page.fill('#name-input', name);
+    await page.click('#name-btn');
+    await expect(page.locator('#wait-title')).toHaveText('Ти си вътре!');
+    phones.push({ name, ctx, page });
+  }
+  const [A, B] = phones;
+  await expect(host.locator('#player-count')).toHaveText('2');
+  const game0 = (await dbGet(`games/${pin}`)).body;
+  let expectedPlayers = Object.fromEntries(Object.entries(game0.players).map(([id, p]) => [id, { ...p, score: 0, streak: 0 }]));
+  const uidOf = Object.fromEntries(Object.entries(game0.players).map(([id, p]) => [p.name, id]));
+  const score = async (qIndex) => {
+    const game = (await dbGet(`games/${pin}`)).body;
+    expectedPlayers = Object.fromEntries(
+      Object.entries(applyQuestion(expectedPlayers, game.answers?.[qIndex], quiz.questions[qIndex], game.state)).map(([id, r]) => [
+        id,
+        { ...expectedPlayers[id], ...r },
+      ]),
+    );
+    for (const [id, p] of Object.entries(expectedPlayers)) {
+      expect(game.players[id].score, `score of ${p.name} after q${qIndex + 1}`).toBe(p.score);
+      expect(game.players[id].lastGain).toBe(p.lastGain);
+    }
+    return game;
+  };
+  const phase = (name, timeout = 30_000) => expect(host.locator('body')).toHaveAttribute('data-current', name, { timeout });
+  const stillAnswering = async (page) => {
+    await expect(page.locator('[data-screen="question"]')).toBeVisible();
+    await expect(page.locator('.answer-btn:not([disabled])').first()).toBeVisible();
+    await expect(page.locator('#timebar')).toBeVisible();
+    await expect.poll(() => scaleX(page)).toBeGreaterThan(0);
+  };
+
+  await host.click('#start-btn');
+
+  // ---- Q1: 15 s × 2 = 30 s ----
+  const q1 = quiz.questions[0];
+  await phase('question');
+  let st = (await dbGet(`games/${pin}/state`)).body;
+  expect(st.duration).toBe(q1.time * 2 * 1000);
+  expect(st.baseDuration).toBe(q1.time * 2 * 1000);
+  await expect.poll(() => ringSeconds(host)).toBeGreaterThan(q1.time);
+  // After the quiz file's original 15 s, phones still have time.
+  await waitUntil(A.page, st.startedAt + q1.time * 1000 + 1500);
+  for (const { page } of phones) await stillAnswering(page);
+  for (const { page } of phones) {
+    await page.locator(`.answer-btn[data-choice="${q1.correct}"]`).click();
+    await expect(page.locator('[data-screen="sent"]')).toBeVisible();
+  }
+  await phase('reveal');
+  await score(0);
+  await host.click('#to-leaderboard-btn');
+  await phase('leaderboard');
+  await host.click('#next-btn');
+
+  // ---- Q2: 5 s × 2 = 10 s, then „+15 с“ twice (button + keyboard) → 40 s ----
+  const q2 = quiz.questions[1];
+  await phase('question');
+  st = (await dbGet(`games/${pin}/state`)).body;
+  expect(st.duration).toBe(10000);
+  expect(st.baseDuration).toBe(10000);
+  await expect(host.locator('#extend-btn')).toBeVisible();
+  await host.click('#extend-btn');
+  await expect.poll(async () => (await dbGet(`games/${pin}/state/duration`)).body).toBe(25000);
+  await host.keyboard.press('+');
+  await expect.poll(async () => (await dbGet(`games/${pin}/state/duration`)).body).toBe(40000);
+  st = (await dbGet(`games/${pin}/state`)).body;
+  expect(st.baseDuration).toBe(10000);
+  expect(st.phase).toBe('question');
+  await expect.poll(() => ringSeconds(host)).toBeGreaterThan(10); // ring follows the new total right away
+
+  // After the original deadline + grace: phones still answering; A's correct answer counts.
+  await waitUntil(A.page, st.startedAt + st.baseDuration + 500 + 1000);
+  for (const { page } of phones) await stillAnswering(page);
+  await A.page.locator(`.answer-btn[data-choice="${q2.correct}"]`).click();
+  await expect(A.page.locator('[data-screen="sent"]')).toBeVisible();
+  await expect.poll(async () => (await dbGet(`games/${pin}/answers/1/${uidOf['Ани']}`)).body?.choice).toBe(q2.correct);
+
+  // Close the host so nothing reveals the answer: B must switch to „Времето изтече“ by itself at the extended deadline.
+  await host.close();
+  await expect(B.page.locator('#wait-title')).toHaveText('Времето изтече', { timeout: 60_000 });
+  await expect(B.page.locator('body')).toHaveAttribute('data-current', 'wait');
+  expect(Date.now()).toBeGreaterThanOrEqual(st.startedAt + 40000 - 1000); // not at the old 10 s deadline
+  expect((await dbGet(`games/${pin}/state/phase`)).body).toBe('question');
+
+  // ---- Host comes back (resume via ?pin=). Local preference set to ×1 to prove the game's own ×2 is used. ----
+  host = await hostCtx.newPage();
+  host.on('pageerror', (e) => errors.push(`host: ${e.message}`));
+  await host.goto(`${BASE}/index.html`);
+  await host.evaluate(() => localStorage.setItem('klasna-viktorina:time-scale', '1'));
+  await host.goto(`${BASE}/host.html?testQuiz=1&pin=${pin}`);
+  await phase('reveal'); // deadline passed while away → host scores and reveals
+  const game2 = await score(1);
+  const gainA = game2.players[uidOf['Ани']].lastGain;
+  expect(gainA).toBeGreaterThanOrEqual(500);
+  expect(game2.players[uidOf['Боби']].lastGain).toBe(0);
+  await expect(A.page.locator('#result-title')).toHaveText('Вярно!');
+  await expect(A.page.locator('#result-gain')).toHaveText(`+${fmt(gainA)}`);
+  await expect(B.page.locator('#result-title')).toHaveText('Времето изтече');
+
+  // ---- Q3 after resume: still ×2 ----
+  await host.click('#to-leaderboard-btn');
+  await phase('leaderboard');
+  await host.click('#next-btn');
+  await phase('question');
+  st = (await dbGet(`games/${pin}/state`)).body;
+  expect(st.qIndex).toBe(2);
+  expect(st.duration).toBe(quiz.questions[2].time * 2 * 1000);
+  expect(st.baseDuration).toBe(quiz.questions[2].time * 2 * 1000);
+
+  expect(errors).toEqual([]);
+  await host.goto(`${BASE}/index.html`);
+  await fetch(`${DB}/games/${pin}.json?ns=${NS}`, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
+  await hostCtx.close();
+  for (const p of phones) await p.ctx.close();
 });
 
 test('wrong PIN shows a clear message', async ({ browser }) => {

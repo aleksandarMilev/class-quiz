@@ -5,6 +5,22 @@ export const MAX_POINTS = 1000;
 export const MIN_POINTS = 500;
 // Answers that reach the server up to this long after the deadline still count.
 export const GRACE_MS = 500;
+// Allowed question time in seconds: quiz files, the time multiplier and "+15 s" all stay inside it.
+// MAX_TIME_S * 1000 is also the `duration` limit in database.rules.json.
+export const MIN_TIME_S = 3;
+export const MAX_TIME_S = 600;
+export const EXTEND_MS = 15000;
+
+/** Duration in ms of a question with `timeS` seconds under the host's time multiplier, clamped to the allowed range. */
+export function questionDurationMs(timeS, scale = 1) {
+  const s = Number(timeS) * (Number(scale) > 0 ? Number(scale) : 1);
+  return Math.round(Math.min(MAX_TIME_S, Math.max(MIN_TIME_S, s)) * 1000);
+}
+
+/** Duration after the host adds `addMs` (default 15 s), never above the maximum. */
+export function extendDurationMs(durationMs, addMs = EXTEND_MS) {
+  return Math.min(MAX_TIME_S * 1000, (Number(durationMs) || 0) + addMs);
+}
 
 /** Points for one answer (without streak bonus). */
 export function pointsFor({ correct, elapsedMs, durationMs, timed }) {
@@ -21,7 +37,10 @@ export function streakBonus(streak) {
   return Math.min(100 * (streak - 1), 500);
 }
 
-/** True when a timed answer arrived after the deadline plus grace. */
+/**
+ * True when a timed answer arrived after the deadline plus grace.
+ * `state.duration` is the current (possibly extended with "+15 s") duration, so this uses the extended deadline.
+ */
 export function isLate(answer, state) {
   if (!state || !state.timed) return false;
   return answer.at > state.startedAt + state.duration + GRACE_MS;
@@ -32,7 +51,9 @@ export function isLate(answer, state) {
  * @param players  { uid: { score, streak, ... } }
  * @param answers  { uid: { choice, at } } for this question (may be null)
  * @param question { correct, ... } from the quiz file
- * @param state    { startedAt, duration, timed } of this question
+ * @param state    { startedAt, duration, baseDuration?, timed } of this question.
+ *                 Speed points use `baseDuration` (before any "+15 s"; falls back to `duration`),
+ *                 lateness uses `duration` (the extended deadline). Added time never lowers anyone's points.
  * @returns        { uid: { score, streak, lastGain } } for every player
  */
 export function applyQuestion(players, answers, question, state) {
@@ -56,7 +77,7 @@ export function applyQuestion(players, answers, question, state) {
       pointsFor({
         correct,
         elapsedMs: answer.at - state.startedAt,
-        durationMs: state.duration,
+        durationMs: state.baseDuration ?? state.duration,
         timed: state.timed,
       }) + streakBonus(streak);
     result[uid] = { score: prevScore + gain, streak, lastGain: gain };
@@ -117,8 +138,13 @@ export function validateQuiz(quiz) {
     ) {
       errors.push(`${n}: "correct" трябва да е номер на отговор (от 0).`);
     }
-    if (typeof q?.time !== "number" || !(q.time >= 3 && q.time <= 600))
-      errors.push(`${n}: "time" трябва да е секунди (3–600).`);
+    if (
+      typeof q?.time !== "number" ||
+      !(q.time >= MIN_TIME_S && q.time <= MAX_TIME_S)
+    )
+      errors.push(
+        `${n}: "time" трябва да е секунди (${MIN_TIME_S}–${MAX_TIME_S}).`,
+      );
     if (q?.explain !== undefined && typeof q.explain !== "string")
       errors.push(`${n}: "explain" трябва да е текст.`);
   });

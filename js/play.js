@@ -43,6 +43,7 @@ let myAnswerQ = null;
 let stopMyAnswer = null;
 let listeners = [];
 let gridKey = "";
+let timerKey = "";
 let deadlineTimer = null;
 let frame = null;
 
@@ -235,6 +236,7 @@ function render() {
   if (state.phase !== "question") {
     clearTimers();
     gridKey = "";
+    timerKey = "";
   }
   switch (state.phase) {
     case "lobby":
@@ -260,22 +262,24 @@ function renderQuestion() {
   const deadline = state.startedAt + state.duration;
   const timeUp = state.timed && serverNow() >= deadline;
   if (rejected[q]) {
-    clearTimers();
+    stopTimers();
     return wait("Твърде късно", "Отговорът не беше приет. Гледай екрана…");
   }
   const choice = myAnswers[q]?.choice ?? pending[q];
   if (choice !== undefined) {
-    clearTimers();
+    stopTimers();
     const shape = $("#sent-shape");
     shape.className = `sent-shape c${choice}`;
     shape.innerHTML = shapeSvg(choice);
     return showScreen("sent");
   }
   if (timeUp) {
-    clearTimers();
+    stopTimers();
     return wait("Времето изтече", "Гледай екрана…");
   }
 
+  // The buttons depend only on the question; the time bar and deadline timer also depend on
+  // `duration`, which the host can extend ("+15 с") while the question is open.
   const key = `${q}:${state.answerCount}:${state.startedAt}`;
   if (key !== gridKey) {
     gridKey = key;
@@ -286,6 +290,10 @@ function renderQuestion() {
       (_, i) =>
         `<button class="answer-btn c${i}" type="button" data-choice="${i}" aria-label="${SHAPE_LABELS[i]}">${shapeSvg(i)}</button>`,
     ).join("");
+  }
+  const tKey = `${key}:${state.timed}:${state.duration}`;
+  if (tKey !== timerKey) {
+    timerKey = tKey;
     $("#timebar").hidden = !state.timed;
     clearTimers();
     if (state.timed) {
@@ -389,6 +397,12 @@ function message(title, text, retry = false) {
   $("#error-retry").hidden = !retry;
   $("#error-retry").textContent = "Към началото";
   showScreen("error");
+}
+
+/** Stops the time bar and deadline timer; they restart on the next render of the answer buttons. */
+function stopTimers() {
+  clearTimers();
+  timerKey = "";
 }
 
 function clearTimers() {

@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pointsFor, streakBonus, applyQuestion, rank, isLate, validateQuiz, GRACE_MS } from '../js/scoring.js';
+import {
+  pointsFor,
+  streakBonus,
+  applyQuestion,
+  rank,
+  isLate,
+  validateQuiz,
+  questionDurationMs,
+  extendDurationMs,
+  GRACE_MS,
+} from '../js/scoring.js';
 import registry from '../quizzes/index.js';
 import testQuiz from './fixtures/test-quiz.js';
 
@@ -79,6 +89,70 @@ test('applyQuestion: untimed and missing fields', () => {
   const out = applyQuestion({ p: { name: 'P' } }, { p: { choice: 2, at: 999999 } }, { correct: 2 }, { startedAt: 0, duration: 0, timed: false });
   assert.deepEqual(out.p, { score: 1000, streak: 1, lastGain: 1000 });
   assert.deepEqual(applyQuestion({ p: { name: 'P' } }, null, { correct: 0 }, { timed: false }).p, { score: 0, streak: 0, lastGain: 0 });
+});
+
+test('time multiplier: question duration is scaled and clamped to 3–600 s', () => {
+  assert.equal(questionDurationMs(20, 1), 20000);
+  assert.equal(questionDurationMs(15, 2), 30000);
+  assert.equal(questionDurationMs(15, 1.5), 22500);
+  assert.equal(questionDurationMs(20, 0.5), 10000);
+  assert.equal(questionDurationMs(3, 0.5), 3000, 'never below 3 s');
+  assert.equal(questionDurationMs(5, 0.5), 3000, 'never below 3 s');
+  assert.equal(questionDurationMs(400, 2), 600000, 'never above 600 s');
+  assert.equal(questionDurationMs(20), 20000, 'default multiplier is ×1');
+  assert.equal(questionDurationMs(20, 0), 20000, 'invalid multiplier falls back to ×1');
+});
+
+test('"+15 с" extends the duration, capped at 600 s', () => {
+  assert.equal(extendDurationMs(20000), 35000);
+  assert.equal(extendDurationMs(extendDurationMs(20000)), 50000);
+  assert.equal(extendDurationMs(590000), 600000);
+  assert.equal(extendDurationMs(600000), 600000);
+});
+
+test('extended question: speed points use the original duration, lateness the extended deadline', () => {
+  // Original 20 s, host pressed "+15 с" once → 35 s.
+  const state = { startedAt: 0, duration: 35000, baseDuration: 20000, timed: true };
+  const players = {
+    early: { name: 'Early', score: 0, streak: 0 },
+    extra: { name: 'Extra', score: 0, streak: 0 },
+    edge: { name: 'Edge', score: 0, streak: 0 },
+    late: { name: 'Late', score: 0, streak: 0 },
+  };
+  const answers = {
+    early: { choice: 1, at: 10000 }, // halfway through the ORIGINAL time
+    extra: { choice: 1, at: 25000 }, // after the original deadline, inside the extra time
+    edge: { choice: 1, at: 35000 + GRACE_MS }, // extended deadline + grace: still on time
+    late: { choice: 1, at: 35000 + GRACE_MS + 1 },
+  };
+  const out = applyQuestion(players, answers, { correct: 1 }, state);
+  // Against the original 20 s: 750. (Against 35 s it would have been 857: adding time must not change it.)
+  assert.equal(out.early.lastGain, 750);
+  assert.equal(out.extra.lastGain, 500, 'answer in the extra time counts, with the minimum speed points');
+  assert.equal(out.extra.streak, 1);
+  assert.equal(out.edge.lastGain, 500);
+  assert.deepEqual(out.late, { score: 0, streak: 0, lastGain: 0 });
+
+  assert.equal(isLate({ at: 25000 }, state), false, 'extra time is not late');
+  assert.equal(isLate({ at: 20000 + GRACE_MS + 1 }, state), false, 'original deadline no longer applies');
+  assert.equal(isLate({ at: 35000 + GRACE_MS + 1 }, state), true);
+
+  // Without "+15 с" the same 25 s answer would have been late.
+  const plain = { startedAt: 0, duration: 20000, baseDuration: 20000, timed: true };
+  assert.equal(applyQuestion({ p: { name: 'P' } }, { p: answers.extra }, { correct: 1 }, plain).p.lastGain, 0);
+});
+
+test('extended question: an answer before the extension scores the same as without it', () => {
+  const answers = { p: { choice: 0, at: 4000 } };
+  const players = { p: { name: 'P', score: 100, streak: 2 } };
+  const before = applyQuestion(players, answers, { correct: 0 }, { startedAt: 0, duration: 20000, baseDuration: 20000, timed: true });
+  const after = applyQuestion(players, answers, { correct: 0 }, { startedAt: 0, duration: 50000, baseDuration: 20000, timed: true });
+  assert.deepEqual(after, before);
+});
+
+test('state without baseDuration (older games) falls back to duration', () => {
+  const out = applyQuestion({ p: { name: 'P' } }, { p: { choice: 0, at: 10000 } }, { correct: 0 }, { startedAt: 0, duration: 20000, timed: true });
+  assert.equal(out.p.lastGain, 750);
 });
 
 test('rank: sorted by score, ties share a rank', () => {

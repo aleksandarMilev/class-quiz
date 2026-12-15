@@ -14,7 +14,15 @@ import {
   isLocal,
   configMissing,
 } from "./firebase.js";
-import { applyQuestion, rank, validateQuiz, GRACE_MS } from "./scoring.js";
+import {
+  applyQuestion,
+  rank,
+  validateQuiz,
+  questionDurationMs,
+  extendDurationMs,
+  GRACE_MS,
+  MAX_TIME_S,
+} from "./scoring.js";
 import {
   $,
   esc,
@@ -41,12 +49,16 @@ const quizzes =
 
 const PIN_KEY = "klasna-viktorina:host-pin";
 const LAST_QUIZ_KEY = "klasna-viktorina:last-quiz";
+const TIME_SCALE_KEY = "klasna-viktorina:time-scale";
+const TIME_SCALES = [0.5, 1, 1.5, 2]; // must match games/$pin/timeScale in database.rules.json
 const RING_LENGTH = 2 * Math.PI * 52;
 
 let uid = null;
 let pin = null;
 let gameRef = null;
 let quiz = null;
+// Time multiplier of the attached game. Stored immutably in games/{pin}/timeScale, read back on resume.
+let timeScale = 1;
 let state = null;
 let players = {};
 let answers = {};
@@ -92,6 +104,9 @@ function showSetup(notice = "") {
     .join("");
   const last = safeStorage(() => localStorage.getItem(LAST_QUIZ_KEY));
   if (last && quizzes.some((q) => q.id === last)) select.value = last;
+  const scale = Number(safeStorage(() => localStorage.getItem(TIME_SCALE_KEY)));
+  setChosenTimeScale(TIME_SCALES.includes(scale) ? scale : 1);
+  syncTimerControls();
   $("#setup-error").textContent = notice;
   showScreen("setup");
   describeQuiz();
@@ -124,6 +139,24 @@ async function loadQuiz(entry) {
   return q;
 }
 
+function chosenTimeScale() {
+  const value = Number($('input[name="time-scale"]:checked')?.value);
+  return TIME_SCALES.includes(value) ? value : 1;
+}
+
+function setChosenTimeScale(value) {
+  for (const input of document.querySelectorAll('input[name="time-scale"]'))
+    input.checked = Number(input.value) === value;
+}
+
+/** Timer label + multiplier control follow the timer toggle. */
+function syncTimerControls() {
+  const on = $("#timer-toggle").checked;
+  $("#timer-label").textContent = on ? "Таймер вкл." : "Таймер изкл.";
+  $("#time-scale").hidden = !on;
+  $("#time-scale").disabled = !on;
+}
+
 async function createGame(event) {
   event.preventDefault();
   const button = $("#create-btn");
@@ -134,9 +167,11 @@ async function createGame(event) {
   try {
     const q = await loadQuiz(entry);
     const timed = $("#timer-toggle").checked;
-    const newPin = await reservePin(entry.id, q, timed);
+    const scale = timed ? chosenTimeScale() : 1;
+    const newPin = await reservePin(entry.id, q, timed, scale);
     safeStorage(() => localStorage.setItem(LAST_QUIZ_KEY, entry.id));
     quiz = q;
+    timeScale = scale;
     attach(newPin);
   } catch (err) {
     $("#setup-error").textContent = err.code ? errorText(err) : err.message;
@@ -145,7 +180,7 @@ async function createGame(event) {
   }
 }
 
-async function reservePin(quizId, q, timed) {
+async function reservePin(quizId, q, timed, scale) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const candidate = String(
       100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000),
@@ -154,6 +189,7 @@ async function reservePin(quizId, q, timed) {
       hostUid: uid,
       quizId,
       createdAt: serverTimestamp(),
+      timeScale: scale,
       state: {
         phase: "lobby",
         qIndex: 0,
@@ -210,6 +246,7 @@ async function resume(candidate) {
     fail("Грешка във викторината", err.message);
     return true;
   }
+  timeScale = TIME_SCALES.includes(game.timeScale) ? game.timeScale : 1; // games created before the multiplier existed: ×1
   attach(candidate);
   return true;
 }
@@ -409,6 +446,9 @@ function renderQuestion(entering) {
     $("#q-tiles").innerHTML = tilesHtml(question);
     $("#ring").hidden = !state.timed;
   }
+  const extend = $("#extend-btn");
+  extend.hidden = !state.timed;
+  extend.disabled = !canExtend();
   const stats = answerStats();
   $("#answered").textContent =
     `Отговориха: ${stats.answered} / ${stats.expected}`;
@@ -428,6 +468,7 @@ function startCountdown() {
     ringFg.style.strokeDashoffset = RING_LENGTH * (1 - left / state.duration);
     $("#ring").classList.toggle("low", seconds <= 5);
     if (left > 0) frame = requestAnimationFrame(draw);
+    else $("#extend-btn").disabled = true;
   };
   draw();
   questionTimer = setTimeout(
@@ -532,14 +573,36 @@ async function startGame() {
 
 function openQuestion(i) {
   const question = quiz.questions[i];
+  const duration = state.timed ? questionDurationMs(question.time, timeScale) : 0;
   return update(ref(db, `games/${pin}/state`), {
     phase: "question",
     qIndex: i,
     startedAt: serverTimestamp(),
-    duration: state.timed ? question.time * 1000 : 0,
+    duration, // grows with "+15 с"; the deadline is startedAt + duration
+    baseDuration: duration, // never changes during the question; speed points use it
     answerCount: question.answers.length,
     correct: null,
   });
+}
+
+function canExtend() {
+  return (
+    state?.phase === "question" &&
+    state.timed &&
+    !ending &&
+    state.duration < MAX_TIME_S * 1000 &&
+    state.startedAt + state.duration > serverNow()
+  );
+}
+
+/** "+15 с": moves the current question's deadline; phones and the ring follow the new `duration`. */
+async function extendQuestion() {
+  if (!canExtend()) return;
+  await step(() =>
+    update(ref(db, `games/${pin}/state`), {
+      duration: extendDurationMs(state.duration),
+    }),
+  );
 }
 
 /** Ends the current question: scores every player and reveals the answer in ONE multi-path update. */
@@ -615,13 +678,17 @@ function kick(playerUid) {
 function wireUi() {
   $("#setup-form").addEventListener("submit", createGame);
   $("#quiz-select").addEventListener("change", describeQuiz);
-  $("#timer-toggle").addEventListener("change", (e) => {
-    $("#timer-label").textContent = e.target.checked
-      ? "Таймер вкл."
-      : "Таймер изкл.";
+  $("#timer-toggle").addEventListener("change", syncTimerControls);
+  $("#time-scale").addEventListener("change", () => {
+    const scale = chosenTimeScale();
+    safeStorage(() => localStorage.setItem(TIME_SCALE_KEY, String(scale)));
   });
   $("#start-btn").addEventListener("click", startGame);
   $("#reveal-btn").addEventListener("click", endQuestion);
+  $("#extend-btn").addEventListener("click", (e) => {
+    e.currentTarget.blur(); // otherwise the next Space/Enter would press "+15 с" again instead of "Покажи отговора"
+    extendQuestion();
+  });
   $("#to-leaderboard-btn").addEventListener("click", next);
   $("#next-btn").addEventListener("click", next);
   $("#new-game-btn").addEventListener("click", newGame);
@@ -646,6 +713,12 @@ function wireUi() {
     if (e.code === "KeyF") {
       e.preventDefault();
       toggleFullscreen();
+    } else if (e.code === "Equal" || e.code === "NumpadAdd" || e.key === "+") {
+      // "+" (the =/+ key or numpad +): add 15 s to the current question.
+      if (document.body.dataset.current === "question") {
+        e.preventDefault();
+        extendQuestion();
+      }
     } else if (e.code === "Space" || e.key === "Enter") {
       const button = $(
         `[data-screen="${document.body.dataset.current}"] [data-primary]`,

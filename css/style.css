@@ -431,6 +431,62 @@ select:focus {
   transform: translateX(28px);
 }
 
+.time-scale {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.time-scale legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.segmented label {
+  position: relative;
+  cursor: pointer;
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.segmented span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 2px solid #cfcbe6;
+  font-weight: 800;
+  font-size: 18px;
+  user-select: none;
+}
+
+.segmented input:checked + span {
+  background: var(--paper-ink);
+  border-color: var(--paper-ink);
+  color: #fff;
+}
+
+.segmented input:focus-visible + span {
+  outline: 4px solid var(--gold);
+  outline-offset: 2px;
+}
+
 .quiz-meta {
   color: #5d5788;
   font-weight: 600;
